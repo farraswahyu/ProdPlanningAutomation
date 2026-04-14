@@ -1,0 +1,503 @@
+Option Explicit
+
+' GLOBAL SAP OBJECTS
+Public SapGuiAuto As Object
+Public objGui As Object
+Public objConn As Object
+Public session As Object
+
+' CONNECT TO SAP
+Function SAP_Connect() As Boolean
+On Error GoTo ErrHandler
+
+    Set SapGuiAuto = GetObject("SAPGUI")
+    Set objGui = SapGuiAuto.GetScriptingEngine
+    Set objConn = objGui.Children(0)
+    Set session = objConn.Children(0)
+
+    SAP_Connect = True
+    Exit Function
+
+ErrHandler:
+    SAP_Connect = False
+End Function
+
+' ALL ABOUT ZPP00 ARE HERE
+Public Sub Run_ZPP00_Extract()
+    Dim todayStr As String
+    Dim ZPP00FullPath As String, ZPP00SD33Path As String
+
+    todayStr = Format(Date, "yyyymmdd")
+
+    ' 1. Connect SAP
+    If SAP_Connect() = False Then
+        MsgBox "SAP connection failed.", vbCritical
+        Exit Sub
+    End If
+    
+    ' 2. Load Input dari Excel
+    Dim DateFrom As Date, DateTo As Date
+    Dim ExportFolder As String
+    Dim FileFull As String, FileSD33 As String
+    
+    DateFrom = DATE_START_PP
+    DateTo = DateFrom + 20
+
+    ExportFolder = PATH_GST
+    FileFull = "ZPP00 " & todayStr & ".XLS"      ' file untuk full extract semua module
+    FileSD33 = "ZPP00 RYO " & todayStr & ".XLS"  ' file untuk SD33
+     
+    ' Full path ZPP00 Full
+    ZPP00FullPath = ExportFolder & "\" & FileFull
+    ZPP00SD33Path = ExportFolder & "\" & FileSD33
+    
+    ' DELETE OLD FILE FIRST
+    Call DeleteFileIfExists(ZPP00FullPath)
+    Call DeleteFileIfExists(ZPP00SD33Path)
+
+    ' Format tanggal SAP
+    Dim DateFromStr As String, DateToStr As String
+    DateFromStr = Format(DateFrom, "dd.mm.yyyy")
+    DateToStr = Format(DateTo, "dd.mm.yyyy")
+    
+    ' 3. Run Extract Full (All Workcenter)
+    Extract_ZPP00_Full DateFromStr, DateToStr, ExportFolder, FileFull
+
+    ' 4. Run Extract SD33 (UoM = PCH)
+    Extract_ZPP00_SD33 DateFromStr, DateToStr, ExportFolder, FileSD33
+
+End Sub
+
+Private Sub Extract_ZPP00_Full(DateFrom As String, DateTo As String, _
+                       Folder As String, filename As String)
+
+    ' Masuk tcode
+    session.findById("wnd[0]").maximize
+    session.findById("wnd[0]/tbar[0]/okcd").Text = "/NZPP00"
+    session.findById("wnd[0]").sendVKey 0
+
+    ' WAIT UNTIL SCREEN READY
+    Do While session.Busy
+        DoEvents
+    Loop
+
+    ' SET PLANT
+    With session.findById("wnd[0]/usr/ctxtP_WERKS")
+        .SetFocus
+        .Text = "ID23"
+        .caretPosition = 4
+    End With
+
+    ' ENTER to trigger screen refresh
+    session.findById("wnd[0]").sendVKey 0
+    Application.Wait Now + TimeValue("00:00:01")
+
+    ' WAIT AFTER ENTER
+    Do While session.Busy
+        DoEvents
+    Loop
+
+    ' VIEW = WORKCENTER
+    With session.findById("wnd[0]/usr/cmbP_SICHT")
+        .SetFocus
+        .KEY = "ARBPL"
+    End With
+
+    ' DATE RANGE
+    session.findById("wnd[0]/usr/ctxtS_DATUM-LOW").Text = DateFrom
+    session.findById("wnd[0]/usr/ctxtS_DATUM-HIGH").Text = DateTo
+
+    session.findById("wnd[0]").sendVKey 0
+
+    Do While session.Busy
+        DoEvents
+    Loop
+
+    ' EXECUTE
+    session.findById("wnd[0]/tbar[1]/btn[8]").press
+
+    ' OUTPUT SPREADSHEET
+    session.findById("wnd[1]/usr/btn%#AUTOTEXT004").press
+
+    ' SAVE FILE
+    session.findById("wnd[0]/mbar/menu[6]/menu[5]/menu[2]/menu[1]").Select
+    session.findById("wnd[1]/usr/subSUBSCREEN_STEPLOOP:SAPLSPO5:0150/" & _
+                     "sub:SAPLSPO5:0150/radSPOPLI-SELFLAG[1,0]").Select
+    session.findById("wnd[1]/tbar[0]/btn[0]").press
+
+    session.findById("wnd[1]/usr/ctxtDY_PATH").Text = Folder
+    session.findById("wnd[1]/usr/ctxtDY_FILENAME").Text = filename
+    session.findById("wnd[1]/tbar[0]/btn[0]").press
+
+End Sub
+
+Private Sub Extract_ZPP00_SD33(DateFrom As String, DateTo As String, _
+                       Folder As String, filename As String)
+
+    ' Back
+    session.findById("wnd[0]/tbar[0]/btn[3]").press
+
+    ' Isi Workcenter
+    session.findById("wnd[0]/usr/ctxtS_ARBPL-LOW").Text = "SD33"
+    session.findById("wnd[0]").sendVKey 0
+
+    ' Change UoM
+    session.findById("wnd[0]/usr/btnICONOUTP").press
+    session.findById("wnd[1]/usr/chkP_UOM").Selected = True
+    session.findById("wnd[1]/usr/ctxtP_MEINS").Text = "PCH"
+    session.findById("wnd[1]/tbar[0]/btn[0]").press
+
+    ' Execute
+    session.findById("wnd[0]/tbar[1]/btn[8]").press
+
+    ' Save as spreadsheet
+    session.findById("wnd[0]/mbar/menu[6]/menu[5]/menu[2]/menu[1]").Select
+    session.findById("wnd[1]/usr/subSUBSCREEN_STEPLOOP:SAPLSPO5:0150/sub:SAPLSPO5:0150/radSPOPLI-SELFLAG[1,0]").Select
+    session.findById("wnd[1]/tbar[0]/btn[0]").press
+
+    session.findById("wnd[1]/usr/ctxtDY_PATH").Text = Folder
+    session.findById("wnd[1]/usr/ctxtDY_FILENAME").Text = filename
+    session.findById("wnd[1]/tbar[0]/btn[0]").press
+
+End Sub
+
+' CLEANING ZPP00 FILE
+
+Public Sub Clean_All_ZPP00()
+    Call Clean_ZPP00_File("FULL")   ' FULL
+    Call Clean_ZPP00_File("SD33")   ' SD33
+End Sub
+
+Private Sub Clean_ZPP00_File(ByVal FileType As String)
+
+    Dim wbSource As Workbook
+    Dim wsSource As Worksheet
+    Dim ExportFolder As String
+    Dim filename As String
+    Dim fullPath As String
+    Dim todayStr As String
+
+    todayStr = Format(Date, "yyyymmdd")
+
+    ' Ambil folder export
+    ExportFolder = PATH_GST
+    If Right(ExportFolder, 1) <> "\" Then ExportFolder = ExportFolder & "\"
+
+    ' Tentukan nama file
+    Select Case UCase(FileType)
+        Case "FULL"
+            filename = "ZPP00 " & todayStr & ".XLS"
+        Case "SD33"
+            filename = "ZPP00 RYO " & todayStr & ".XLS"
+        Case Else
+            MsgBox "FileType tidak dikenal: " & FileType, vbCritical
+            Exit Sub
+    End Select
+
+    fullPath = ExportFolder & filename
+
+    ' Validasi file
+    If Dir(fullPath) = "" Then
+        MsgBox "File tidak ditemukan:" & vbCrLf & fullPath, vbCritical
+        Exit Sub
+    End If
+
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.Calculation = xlCalculationManual
+
+    Set wbSource = Workbooks.Open(fullPath)
+    Set wsSource = wbSource.Sheets(1)
+
+    Call CleanSAPSheet(wsSource)
+
+    wbSource.Save
+    wbSource.Close False
+
+    Application.ScreenUpdating = True
+    Application.EnableEvents = True
+    Application.Calculation = xlCalculationAutomatic
+End Sub
+
+Private Sub CleanSAPSheet(ByRef ws As Worksheet)
+
+    Dim colList As Variant
+    Dim i As Long, lastRow As Long, lastCol As Long
+    Dim testVal As String
+    Dim r As Long, c As Long
+    Dim sumRow As Double
+    Dim delRange As Range
+
+    On Error GoTo ErrHandler
+
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.Calculation = xlCalculationManual
+
+    ' 1. DELETE COLUMNS
+    colList = Array("AG", "W", "U", "S", "R", "P", "L", "K", "H", "F", "C", "A")
+
+    For i = LBound(colList) To UBound(colList)
+        On Error Resume Next
+        ws.Columns(colList(i)).Delete
+        On Error GoTo ErrHandler
+    Next i
+
+    ' 2. DELETE HEADER ROWS
+    On Error Resume Next
+    ws.Rows("6:6").Delete
+    ws.Rows("5:5").Delete
+    ws.Rows("2:2").Delete
+    ws.Rows("1:1").Delete
+    On Error GoTo ErrHandler
+
+    ' 3. FILTER NON-SD
+    lastRow = ws.Cells(ws.Rows.Count, "A").End(xlUp).Row
+
+    For r = lastRow To 3 Step -1
+        testVal = Trim(CStr(ws.Cells(r, "A").Value))
+
+        If Len(testVal) = 0 Or UCase(Left(testVal, 2)) <> "SD" Then
+            If delRange Is Nothing Then
+                Set delRange = ws.Rows(r)
+            Else
+                Set delRange = Union(delRange, ws.Rows(r))
+            End If
+        End If
+    Next r
+
+    If Not delRange Is Nothing Then delRange.Delete
+    Set delRange = Nothing
+
+    ' 4. REMOVE COMPLETELY BLANK ROWS ONLY
+    lastRow = ws.Cells(ws.Rows.Count, "A").End(xlUp).Row
+
+    For r = lastRow To 1 Step -1
+        If Application.WorksheetFunction.CountA(ws.Rows(r)) = 0 Then
+            If delRange Is Nothing Then
+                Set delRange = ws.Rows(r)
+            Else
+                Set delRange = Union(delRange, ws.Rows(r))
+            End If
+        End If
+    Next r
+
+    If Not delRange Is Nothing Then delRange.Delete
+    Set delRange = Nothing
+
+    ' 5. TRIM TEXT
+    With ws.UsedRange
+        .Value = Evaluate("IF(" & .Address & "<>"""",TRIM(" & .Address & "),"""")")
+    End With
+
+    ' 6. DELETE ROW SUM = 0
+    lastRow = ws.Cells(ws.Rows.Count, "A").End(xlUp).Row
+    lastCol = ws.Cells(1, ws.Columns.Count).End(xlToLeft).Column
+
+    For r = lastRow To 3 Step -1
+
+        sumRow = 0
+        For c = 4 To lastCol
+            If IsNumeric(ws.Cells(r, c).Value) Then
+                sumRow = sumRow + ws.Cells(r, c).Value
+            End If
+        Next c
+
+        If sumRow = 0 Then
+            If delRange Is Nothing Then
+                Set delRange = ws.Rows(r)
+            Else
+                Set delRange = Union(delRange, ws.Rows(r))
+            End If
+        End If
+
+    Next r
+
+    If Not delRange Is Nothing Then delRange.Delete
+
+SafeExit:
+    Application.ScreenUpdating = True
+    Application.EnableEvents = True
+    Application.Calculation = xlCalculationAutomatic
+    Exit Sub
+
+ErrHandler:
+    MsgBox "Error di CleanSAPSheet: " & Err.Number & " - " & Err.Description, vbCritical
+    Resume SafeExit
+
+End Sub
+
+Public Sub Build_PP_DB_Table()
+
+    Dim ws As Worksheet
+    Dim startDate As Date, monday As Date
+    Dim col As Long, i As Long, w As Long
+    Dim lastCol As Long
+    Dim r As Long
+    
+    Set ws = ThisWorkbook.Sheets("PP DB")
+    
+    ws.Cells.Clear
+
+    ' HEADER
+    ws.Range("A1:B1").Value = Array("Module", "SKU Code")
+
+    col = 3
+    
+    startDate = DATE_START_PP
+    monday = startDate - Weekday(startDate, vbMonday) + 1
+
+    For w = 1 To 3
+    
+        ' 7 hari
+        For i = 0 To 6
+            ws.Cells(1, col).Value = Format(monday + i, "dd-mmm")
+            col = col + 1
+        Next i
+    
+        ' TOTAL
+        ws.Cells(1, col).Value = "Total"
+        col = col + 1
+    
+        ' NOTES
+        ws.Cells(1, col).Value = "Notes"
+        col = col + 1
+    
+        monday = monday + 7
+    
+    Next w
+    
+    lastCol = col - 1
+    
+    'Format Header
+    With ws.Range(ws.Cells(1, 1), ws.Cells(1, lastCol))
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Interior.Color = RGB(217, 217, 217)
+        .Borders.LineStyle = xlContinuous
+    End With
+    
+    ' LOAD DATA
+    Load_ZPP00_To_PPDB ws
+    Call Pull_Noting_From_Previous
+    
+    'Format Table
+    For r = 2 To 500 Step 2
+        ws.Range(ws.Cells(r, 1), ws.Cells(r, lastCol)).Interior.Color = RGB(242, 242, 242)
+    Next r
+
+    ws.Activate
+    ws.Range("A2").Select
+    ActiveWindow.FreezePanes = True
+
+    ws.Columns.AutoFit
+
+End Sub
+
+Private Sub Load_ZPP00_To_PPDB(wsDB As Worksheet)
+
+    Dim arrFull As Variant, arrSD33 As Variant
+    Dim arrOut() As Variant
+    Dim r As Long, outRow As Long
+    
+    arrSD33 = GetZPPArray(True)
+    arrFull = GetZPPArray(False)
+
+    ' Estimate size
+    ReDim arrOut(1 To 10000, 1 To 30)
+
+    outRow = 1
+
+    ' SD33
+    If Not IsEmpty(arrSD33) Then
+        For r = 3 To UBound(arrSD33, 1)
+            WriteToArray arrOut, arrSD33, outRow, r
+            outRow = outRow + 1
+        Next r
+    End If
+
+    ' FULL
+    If Not IsEmpty(arrFull) Then
+        For r = 3 To UBound(arrFull, 1)
+            If UCase(arrFull(r, 1)) <> "SD33" Then
+                WriteToArray arrOut, arrFull, outRow, r
+                outRow = outRow + 1
+            End If
+        Next r
+    End If
+
+    ' Dump ke sheet SEKALI
+    wsDB.Range("A2").Resize(outRow - 1, 30).Value = arrOut
+
+End Sub
+
+Private Function GetZPPArray(isSD33 As Boolean) As Variant
+
+    Dim wb As Workbook, ws As Worksheet
+    Dim pathFolder As String, filename As String
+    Dim lastRow As Long
+    Dim lastCol As Long
+    
+    pathFolder = PATH_GST
+    
+    If isSD33 Then
+        filename = "ZPP00 RYO " & Format(Date, "yyyymmdd") & ".XLS"
+    Else
+        filename = "ZPP00 " & Format(Date, "yyyymmdd") & ".XLS"
+    End If
+
+    If Dir(pathFolder & filename) = "" Then Exit Function
+
+    Set wb = Workbooks.Open(pathFolder & filename)
+    Set ws = wb.Sheets(1)
+
+    lastRow = ws.Cells(ws.Rows.Count, "A").End(xlUp).Row
+    lastCol = ws.Cells(1, ws.Columns.Count).End(xlToLeft).Column
+
+    GetZPPArray = ws.Range(ws.Cells(1, 1), ws.Cells(lastRow, lastCol)).Value
+
+    wb.Close False
+
+End Function
+
+Private Sub WriteToArray(arrOut, arrSrc, outRow As Long, r As Long)
+    Dim c As Long
+    Dim sumWeek As Double
+
+    ' A-B
+    arrOut(outRow, 1) = arrSrc(r, 1) ' Module
+    arrOut(outRow, 2) = arrSrc(r, 2) ' SKU
+
+    ' Week 1 (C-I)
+    sumWeek = 0
+    For c = 1 To 7
+        arrOut(outRow, 2 + c) = arrSrc(r, 3 + c) ' C-I
+        If IsNumeric(arrSrc(r, 3 + c)) Then sumWeek = sumWeek + arrSrc(r, 3 + c)
+    Next c
+    arrOut(outRow, 10) = sumWeek ' Kolom TOTAL Week1
+
+    ' Week 2 (L-R)
+    sumWeek = 0
+    For c = 1 To 7
+        arrOut(outRow, 11 + c) = arrSrc(r, 10 + c) ' L-R
+        If IsNumeric(arrSrc(r, 10 + c)) Then sumWeek = sumWeek + arrSrc(r, 10 + c)
+    Next c
+    arrOut(outRow, 19) = sumWeek ' Kolom TOTAL Week2
+
+    ' Week 3 (U-Y)
+    sumWeek = 0
+    For c = 1 To 7 ' max possible
+        If (17 + c) > UBound(arrSrc, 2) Then Exit For
+        
+        arrOut(outRow, 20 + c) = arrSrc(r, 17 + c)
+        
+        If IsNumeric(arrSrc(r, 17 + c)) Then
+            sumWeek = sumWeek + arrSrc(r, 17 + c)
+        End If
+    Next c
+    arrOut(outRow, 28) = sumWeek ' Kolom TOTAL Week3
+
+End Sub
+
+
